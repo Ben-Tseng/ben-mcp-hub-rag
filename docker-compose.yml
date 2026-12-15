@@ -1,0 +1,10 @@
+services:
+  hub:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - PYTHONUNBUFFERED=1
+    # Optional: add OPENAI_API_KEY here via .env, never commit it
+    # env_file:
+    #   - .env
