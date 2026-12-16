@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP Hub + Advisor RAG 项目总结 — 从零理解 RAG</title>
+<style>
+  body{font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:860px;margin:0 auto;padding:32px 20px 80px;line-height:1.75;color:#1a1a1a;background:#fff}
+  h1{font-size:32px;line-height:1.3;margin-bottom:8px}
+  h2{font-size:24px;margin-top:48px;border-bottom:2px solid #111;padding-bottom:8px}
+  h3{font-size:19px;margin-top:32px}
+  .sub{color:#555;font-size:17px}
+  .card{background:#f6f7f9;border:1px solid #e3e6ea;border-radius:12px;padding:18px 20px;margin:18px 0}
+  .warn{background:#fff7e6;border-color:#f0d9a0}
+  .good{background:#eef8ee;border-color:#bfe3bf}
+  code{background:#eef0f3;padding:2px 6px;border-radius:6px;font-size:14px}
+  pre{background:#111;color:#f5f5f5;padding:16px;border-radius:12px;overflow:auto;line-height:1.5}
+  table{border-collapse:collapse;width:100%;margin:16px 0}
+  th,td{border:1px solid #ddd;padding:10px;text-align:left;vertical-align:top}
+  th{background:#f6f7f9}
+  a{color:#0b57d0}
+  .toc{background:#f6f7f9;border-radius:12px;padding:16px 20px}
+  .num{font-size:28px;font-weight:700}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin:18px 0}
+  .metric{border:1px solid #e3e6ea;border-radius:12px;padding:16px;text-align:center}
+  .metric small{color:#666}
+</style>
+</head>
+<body>
+<h1>MCP Hub + Advisor RAG 项目总结</h1>
+<p class="sub">先用零基础的话讲清 RAG 和 RAG 优化，再详细拆这个项目是怎么做的、测出了什么、坑在哪里。</p>
+<p>
+  线上 Demo：<a href="https://ben-mcp-hub-rag.vercel.app">ben-mcp-hub-rag.vercel.app</a><br>
+  GitHub：<a href="https://github.com/Ben-Tseng/ben-mcp-hub-rag">github.com/Ben-Tseng/ben-mcp-hub-rag</a><br>
+  作品集：<a href="https://ben-portfolio-orpin.vercel.app">ben-portfolio-orpin.vercel.app</a>
+</p>
+
+<div class="toc">
+<strong>目录</strong>
+<ol>
+  <li><a href="#rag">第一部分：零基础理解 RAG</a></li>
+  <li><a href="#opt">第二部分：RAG 怎么优化，为什么会从 70% 提到 90%+</a></li>
+  <li><a href="#project">第三部分：这个项目详细讲解</a></li>
+  <li><a href="#eval">第四部分：评估结果怎么读，别被 100% 骗了</a></li>
+  <li><a href="#next">第五部分：下一步升级路线</a></li>
+</ol>
+</div>
+
+<h2 id="rag">第一部分：零基础理解 RAG</h2>
+
+<h3>1. 先说大模型的问题：它会一本正经地编</h3>
+<p>大语言模型（LLM，比如 GPT）很会说话，但它有三个老毛病：</p>
+<ul>
+  <li><strong>不知道你的私有资料。</strong>公司内部手册、客户政策、最新费率表，它训练时没见过。</li>
+  <li><strong>知识会过期。</strong>2026 年 RRSP 上限是 $33,810，它可能还记得旧数字。</li>
+  <li><strong>会幻觉。</strong>不知道的时候，它不一定说不知道，可能会编一个听起来很对的数字。</li>
+</ul>
+<p>在金融、医疗、法务这种场景，编一个数字就是事故。所以不能让模型凭记忆答，要让它<strong>先查资料，再照着资料答</strong>。这就是 RAG。</p>
+
+<div class="card">
+<strong>RAG = Retrieval-Augmented Generation，检索增强生成。</strong><br>
+一句话：先从你的文档库里检索出最相关的几段，再把这几段塞给大模型，让它只根据这些段落回答，并标明来源。
+</div>
+
+<h3>2. 用开卷考试来理解</h3>
+<table>
+<tr><th>考试方式</th><th>对应什么</th><th>问题</th></tr>
+<tr><td>闭卷考试</td><td>只问大模型</td><td>靠记忆，容易记错、编造</td></tr>
+<tr><td>开卷考试</td><td>RAG</td><td>先翻书找到相关页，再照着书答，还能写页码</td></tr>
+</table>
+<p>RAG 的价值不是让模型更聪明，而是让答案<strong>有依据、可追溯、可更新</strong>：文档改了，答案跟着改，不用重新训练模型。</p>
+
+<h3>3. RAG 的完整流程，只有 5 步</h3>
+<pre>用户提问
+  ↓
+① 检索 Retrieval：从文档库找最相关的 Top-K 段落
+  ↓
+② 重排 Rerank：把候选段落再精排，留下最有用的 Top-5
+  ↓
+③ 拼提示 Prompt：问题 + 段落 + 规则（只根据文档答、带引用、找不到就说不知道）
+  ↓
+④ 生成 Generation：大模型根据段落写答案
+  ↓
+⑤ 带引用的回答 + 日志（方便评估和排查）</pre>
+
+<p>举个本项目的例子，用户问：“2026 年 RRSP 最多能存多少？”</p>
+<ol>
+  <li>系统先在 RRSP/TFSA 手册里检索，找出写着 $33,810 的那一段。</li>
+  <li>再把这一段和问题一起给 GPT-4o-mini。</li>
+  <li>模型回答：“$33,810，或上一年 earned income 的 18% 取较小值……[来源：northstar-rrsp-tfsa-guide.md]”</li>
+</ol>
+<p>注意：数字不是模型记住的，是从文档里查出来的。这就是可信的关键。</p>
+
+<h3>4. 文档是怎么变成可检索的？切块和向量</h3>
+<p><strong>切块 Chunking：</strong>一本手册太长，不能整本塞给模型。要切成小段，比如每段 300–600 字。切太大了，检索不精准，还浪费 token；切太小了，一句话被切断，意思丢了。</p>
+<p><strong>向量 Embedding：</strong>把每段文字变成一串数字（向量），意思相近的段落，向量也相近。用户问题也变成向量，然后找距离最近的段落。这叫语义检索，能理解“能存多少”和“供款上限”是一个意思。</p>
+<p><strong>关键词检索 TF-IDF / BM25：</strong>更老派的方法，按词匹配。优点是简单、快、不用花钱；缺点是不懂同义词，中英文对不上就查不到。本项目基线版用的就是 TF-IDF，升级版可以换 embedding + pgvector。</p>
+
+<h3>5. 两个准确率，一定要分开看</h3>
+<table>
+<tr><th>指标</th><th>问的是什么</th><th>例子</th></tr>
+<tr><td><strong>检索准确率</strong></td><td>正确的文档段落，有没有被找出来？</td><td>问 RRSP 上限，Top-5 里有没有 $33,810 那段</td></tr>
+<tr><td><strong>回答准确率</strong></td><td>最后给用户的答案，对不对？</td><td>答案里有没有正确数字，有没有编造</td></tr>
+</table>
+<div class="card warn">
+<strong>关键认知：检索对了，回答也可能错；检索错了，回答几乎必错。</strong><br>
+所以优化时必须分开测。不然你都不知道问题出在“没找到资料”，还是“找到了但模型理解错了”。
+</div>
+
+<h2 id="opt">第二部分：RAG 怎么优化</h2>
+<p>本项目内部版 Advisor RAG 的真实故事是：服务 200+ 内部员工，回答准确率从 70% 不到提到 98%。公开 Demo 复刻了同一套方法，基线检索 73.3%、回答 63.3%。优化就围绕下面 5 件事，顺序很重要。</p>
+
+<h3>优化 1：先建评估集，没有尺子就别谈优化</h3>
+<p>先准备 30 道有标准答案的题，每题标好关键词和来源。每次改完都跑一遍，对比分数。没有评估集，所谓优化全是感觉。</p>
+<p>本项目评估集分 4 类：额度 limits 8 题、税务 tax 8 题、取款 withdrawal 8 题、对比推理 comparison 6 题。</p>
+
+<h3>优化 2：改切块，从 3 大块到 12 小块</h3>
+<p>基线版把整份手册切成 3 大块，检索时一捞一大片，噪音多。改成按段落和标题切块后变成 12 块，每块带标题上下文，比如 <code>[RRSP]</code>、<code>[TFSA]</code>，检索精准度立刻上去。</p>
+
+<h3>优化 3：加 reranker，先粗召回再精排</h3>
+<pre>粗召回 Top-20（宁可多捞，别漏）
+  ↓ rerank 精排
+留下 Top-5（只给模型最有用的）</pre>
+<p>就像先把可能相关的书都抱到桌上，再挑出最对题的 5 页。召回负责不漏，精排负责不吵。</p>
+
+<h3>优化 4：处理中英文和数字格式</h3>
+<p>这是本项目最有意思的坑。评估集关键词是英文的 <code>tax-free</code>、<code>not deductible</code>，文档和答案是中文的“免税”“不能抵税”。答案明明对，关键词评分却判错，回答准确率只有 53.3%。</p>
+<div class="card good">
+<strong>教训：有些“模型失败”其实是评估设计失败。</strong><br>
+解法是加中英文对照表、关键词双语化、数字格式统一（$33,810 / 33810 / 2027年3月1日）。面试时讲这个，比报一个 100% 更能证明你真做过评估。
+</div>
+
+<h3>优化 5：提示词加护栏</h3>
+<ul>
+  <li>只根据文档回答，不要编造数字，数字要和文档完全一致。</li>
+  <li>必须带引用来源。</li>
+  <li>文档里没有就说“文档中没有找到相关信息”，不许猜。</li>
+  <li>先给结论再给依据，简洁回答。</li>
+</ul>
+<p>这几条规则看着简单，却是把幻觉压下去的关键。温度设为 0，让模型别发挥创意，老实照文档说。</p>
+
+<h3>优化顺序总结</h3>
+<pre>评估集 → 切块 → reranker → 中英文/数字处理 → 提示词护栏 → 换 embedding 模型</pre>
+<p>很多人一上来就换更大的模型，其实顺序反了。先量清楚错在哪，再动手，性价比最高。</p>
+
+<h2 id="project">第三部分：这个项目详细讲解</h2>
+
+<h3>1. 项目要解决什么问题？</h3>
+<p>一家公司如果有多个 AI 应用：客服、销售、内容运营，每个应用都要重复造 4 样东西：调大模型、查知识库、记用户偏好、管理提示词模板。重复造轮子，数据还互不相通，鉴权、限流、成本、日志也没法统一管。</p>
+<p><strong>MCP Hub 就是把这 4 样东西抽成共享服务</strong>，像中央厨房：所有应用共用一个厨房，各自只管自己的菜谱。RAG Agent 是跑在这个 Hub 上的第一个产品。</p>
+
+<h3>2. 架构：一个网关，三个服务</h3>
+<pre>用户 / 浏览器
+      ↓
+FastAPI 网关 :8000
+  ├─ RAG 服务      rag_search / rag_answer
+  ├─ 决策服务      evaluate_option / check_guardrail
+  └─ 记忆服务      memory_save / memory_recall
+      ↓
+文档库（虚构 NorthStar 手册）+ SQLite 记忆 + OpenAI 生成</pre>
+
+<table>
+<tr><th>服务</th><th>做什么</th><th>复用了什么</th></tr>
+<tr><td>RAG 服务</td><td>检索 Top-20 → rerank Top-5 → 带引用回答</td><td>内部 Advisor RAG 的做法，公开版换虚构文档</td></tr>
+<tr><td>决策服务</td><td>评估选项风险、检查护栏词</td><td>Phase 0 可信决策 Agent 的思路</td></tr>
+<tr><td>记忆服务</td><td>按用户和项目存取事实，支持跨项目回忆</td><td>新写的轻量 SQLite 版</td></tr>
+</table>
+
+<h3>3. 为什么用虚构文档？保密边界</h3>
+<div class="card warn">
+<strong>公司内部文档不能泄漏。</strong><br>
+所以公开 Demo 用的是公开事实（CRA、Fidelity、CIBC 的 RRSP/TFSA 规则）加虚构的 NorthStar Wealth 手册，明确标注 fictional。简历上可以写内部项目的真实结果（200+ 人、98%），但不能把内部文档放上 GitHub。结果和文档要分开，这是职业边界。
+</div>
+
+<h3>4. 技术栈，为什么这么选</h3>
+<table>
+<tr><th>层</th><th>选择</th><th>理由</th></tr>
+<tr><td>网关</td><td>Python + FastAPI</td><td>加拿大岗位认 Python，FastAPI 轻量、文档自动生成</td></tr>
+<tr><td>检索基线</td><td>TF-IDF + rerank</td><td>零成本、零 Key 先跑通，证明流程和评估</td></tr>
+<tr><td>生成</td><td>OpenAI gpt-4o-mini</td><td>便宜、快，30 题评估只要几美分</td></tr>
+<tr><td>记忆</td><td>SQLite</td><td>演示够用，升级可换 Postgres</td></tr>
+<tr><td>部署</td><td>Vercel + Docker 配置</td><td>作品集已在 Vercel，免费上线；Docker 配置留给 Fly/Render</td></tr>
+</table>
+<p>没写 LangGraph、pgvector 到简历里，因为 Demo 里没真用。诚实写技术栈，面试才经得起追问。升级路线里它们是下一步，不是已完成。</p>
+
+<h3>5. 一次完整问答发生了什么？</h3>
+<ol>
+  <li>用户在首页输入“2026 年 RRSP 最多能存多少？”</li>
+  <li>网关收到请求，调 RAG 服务。</li>
+  <li>RAG 用 TF-IDF 粗召回 Top-20 段落，rerank 留 Top-5。</li>
+  <li>把 Top-5 段落 + 问题 + 护栏规则拼成提示词，调 GPT-4o-mini。</li>
+  <li>模型返回带引用的答案，网关同时把问题存进记忆服务。</li>
+  <li>前端显示答案和生成方式（openai / extractive）。</li>
+</ol>
+<p>没有 OpenAI Key 时，系统自动退回抽取式回答（直接摘录最相关段落），所以 Demo 永远能打开，不会因为没 Key 就挂掉。</p>
+
+<h2 id="eval">第四部分：评估结果怎么读</h2>
+
+<div class="grid">
+  <div class="metric"><div class="num">73.3% → 90.0%</div><small>检索准确率<br>基线 → 优化后（抽取式）</small></div>
+  <div class="metric"><div class="num">63.3% → 76.7%</div><small>回答准确率<br>基线 → 优化后（抽取式）</small></div>
+  <div class="metric"><div class="num">30/30</div><small>OpenAI 生成版<br>双语宽松关键词评分</small></div>
+  <div class="metric"><div class="num">1152ms</div><small>OpenAI 版延迟 p50<br>p95 1720ms</small></div>
+</div>
+
+<div class="card warn">
+<strong>别拿 100% 当标题。</strong><br>
+30 题小集、文档里就有答案、任一关键词命中就算对，这个 100% 只能证明流程跑通，不能证明生产准确率。简历标题数用可验证的检索 73.3%→90.0%，100% 留到面试时讲评估设计，反而更可信。
+</div>
+
+<p>内部项目和公开 Demo 的数字也要分开：</p>
+<table>
+<tr><th></th><th>内部 Advisor RAG</th><th>公开 MCP Hub Demo</th></tr>
+<tr><td>用户</td><td>200+ 内部员工</td><td>公开访客</td></tr>
+<tr><td>文档</td><td>公司内部文档，不公开</td><td>公开事实 + 虚构手册</td></tr>
+<tr><td>回答准确率</td><td>70% 不到 → 98%</td><td>63.3% → 76.7% 抽取式；OpenAI 版 30/30 宽松评分</td></tr>
+<tr><td>用途</td><td>简历真实生产经验</td><td>可验证的公开作品</td></tr>
+</table>
+
+<h2 id="next">第五部分：下一步升级路线</h2>
+<ol>
+  <li><strong>换 embedding + pgvector：</strong>语义检索替代 TF-IDF，处理同义词和中英文混合提问。</li>
+  <li><strong>换真 reranker：</strong>bge-reranker 或 Cohere Rerank，替代轻量关键词重排。</li>
+  <li><strong>网关治理：</strong>JWT 鉴权、限流、配额、结构化日志和链路追踪。</li>
+  <li><strong>评估升级：</strong>扩到 100+ 题，加 LLM-as-judge 语义评分，不再只靠关键词。</li>
+  <li><strong>接真实 MCP：</strong>把三个服务按 MCP 协议暴露，接 IBM ContextForge 网关。</li>
+</ol>
+
+<div class="card good">
+<strong>一句话总结这个项目：</strong><br>
+我先在内部把 Advisor RAG 做到 200+ 人使用、回答准确率 98%，再把同一套方法复刻成公开可验证的 MCP Hub Demo，用 30 题评估集把检索从 73.3% 优化到 90.0%，并上线、开源、加进作品集。方法可迁移，数字可验证，边界守得住。
+</div>
+
+<p><small>注：RRSP/TFSA 数字以 CRA 为准，本页是项目总结，不是税务建议。Demo 文档为虚构 NorthStar Wealth 手册。</small></p>
+</body>
+</html>
