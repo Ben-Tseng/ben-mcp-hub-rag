@@ -45,7 +45,7 @@ curl localhost:8000/health
 curl localhost:8000/tools/list
 curl -X POST localhost:8000/tools/rag_answer \
   -H 'Content-Type: application/json' \
-  -d '{"question":"2026年 RRSP 最多能存多少？"}'
+  -d '{"question":"What is the maximum RRSP contribution for 2026?"}'
 ```
 
 ## Run the eval (30 questions)

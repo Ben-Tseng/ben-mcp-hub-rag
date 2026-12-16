@@ -1,7 +1,7 @@
 """MCP Hub Gateway — FastAPI, one endpoint federating 3 services.
 Run: uvicorn app.main:app --host 0.0.0.0 --port 8000
 Then: curl localhost:8000/health
-      curl -X POST localhost:8000/tools/rag_answer -H 'Content-Type: application/json' -d '{"question":"2026年 RRSP 最多能存多少？"}'
+      curl -X POST localhost:8000/tools/rag_answer -H 'Content-Type: application/json' -d '{"question":"What is the maximum RRSP contribution for 2026?"}'
 """
 import os
 from pathlib import Path
@@ -32,7 +32,7 @@ small{color:#666}</style></head><body>
 <h1>MCP Hub + RRSP/TFSA RAG Demo</h1>
 <p>One gateway federating RAG / Decision / Memory services. Demo data is public + fictional NorthStar Wealth documents, not tax advice.</p>
 <p><small>Measured 2026-12-16: gpt-4o-mini, 30-question eval, retrieval 100%, answer 100% bilingual any-keyword (loose demo scoring, see README), p50 1152ms.</small></p>
-<input id="q" value="2026年 RRSP 最多能存多少？">
+<input id="q" value="What is the maximum RRSP contribution for 2026?">
 <button onclick="ask()">Ask</button>
 <div id="out">Ready.</div>
 <p><small>API: <a href="/health">/health</a> · <a href="/tools/list">/tools/list</a> · <a href="/docs">/docs</a></small></p>
