@@ -142,8 +142,10 @@ class RAGService:
             picked = [(top[0][0][:300], top[0][1])]
         answer_text = "。".join(s for s, _ in picked) + "。"
         citations = sorted(set(src for _, src in picked))
+        label = "Source" if not re.search(r"[\u4e00-\u9fff]", question) else "来源"
+        sep = ": " if label == "Source" else "："
         return {
-            "answer": answer_text + f" [来源：{', '.join(citations)}]",
+            "answer": answer_text + f" [{label}{sep}{', '.join(citations)}]",
             "citations": citations,
             "retrieved": [c for c, _, _ in top],
             "generation": "extractive",
