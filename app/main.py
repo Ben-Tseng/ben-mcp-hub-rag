@@ -35,7 +35,7 @@ small{color:#666}</style></head><body>
 <input id="q" value="2026年 RRSP 最多能存多少？">
 <button onclick="ask()">Ask</button>
 <div id="out">Ready.</div>
-<p><a href="/summary">项目总结：从零理解 RAG</a></p><p><small>API: <a href="/health">/health</a> · <a href="/tools/list">/tools/list</a> · <a href="/docs">/docs</a></small></p>
+<p><small>API: <a href="/health">/health</a> · <a href="/tools/list">/tools/list</a> · <a href="/docs">/docs</a></small></p>
 <script>
 async function ask(){
   const out=document.getElementById('out'); out.textContent='Thinking...';
