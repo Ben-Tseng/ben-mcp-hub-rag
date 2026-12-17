@@ -43,6 +43,7 @@
   <li><a href="#project">第三部分：这个项目详细讲解</a></li>
   <li><a href="#eval">第四部分：评估结果怎么读，别被 100% 骗了</a></li>
   <li><a href="#next">第五部分：下一步升级路线</a></li>
+  <li><a href="#files">第六部分：文件关系与代码讲解</a></li>
 </ol>
 </div>
 
@@ -229,6 +230,170 @@ FastAPI 网关 :8000
 <div class="card good">
 <strong>一句话总结这个项目：</strong><br>
 我先在内部把 Advisor RAG 做到 200+ 人使用、回答准确率 98%，再把同一套方法复刻成公开可验证的 MCP Hub Demo，用 30 题评估集把检索从 73.3% 优化到 90.0%，并上线、开源、加进作品集。方法可迁移，数字可验证，边界守得住。
+</div>
+
+
+<h2 id="files">第六部分：文件关系与代码讲解</h2>
+<p>这一部分把仓库里每个文件是干什么的、谁调用谁、一次提问在代码里怎么走，全部讲清楚。看完你应该能自己改这个项目。</p>
+
+<h3>1. 文件树：24 个文件，分 5 组</h3>
+<pre>ben-mcp-hub-rag/
+├── api/
+│   └── index.py                 # Vercel 入口，4 行
+├── app/
+│   ├── main.py                  # 网关：所有 HTTP 接口 + Demo 首页
+│   ├── summary.html             # 你正在看的这页
+│   └── services/
+│       ├── rag_service.py       # 检索 + 重排 + 回答（核心，152 行）
+│       ├── llm_service.py       # 调 OpenAI 生成（68 行）
+│       ├── memory_service.py    # SQLite 记忆（33 行）
+│       └── decision_service.py  # 决策护栏（25 行）
+├── data/
+│   └── northstar-rrsp-tfsa-guide.md   # 虚构手册，知识库本体
+├── evals/
+│   ├── rrsp_tfsa_30.jsonl       # 30 道评估题
+│   ├── run_eval.py              # 本地抽取式评估
+│   └── run_eval_openai.py       # OpenAI 生成版评估
+├── results.md / results_openai.md     # 两次评估的成绩单
+├── README.md                    # 项目说明
+├── requirements.txt             # Python 依赖
+├── vercel.json                  # Vercel 部署配置
+├── Dockerfile / docker-compose.yml    # Docker 部署
+├── fly.toml / render.yaml       # Fly.io / Render 部署备选
+└── .env.example / .gitignore    # 环境变量模板 / 忽略规则</pre>
+
+<div class="card">
+<strong>一句话记法：</strong>api 是大门，app 是房子，services 是三个房间，data 是书柜，evals 是考卷，其余文件是怎么把房子搬到网上的说明书。
+</div>
+
+<h3>2. 谁调用谁：依赖关系图</h3>
+<pre>浏览器 / curl
+    ↓ HTTP 请求
+api/index.py ──导入──→ app/main.py（FastAPI 网关）
+                            │
+            ┌───────────────┼───────────────┐
+            ↓               ↓               ↓
+     rag_service.py   memory_service.py  decision_service.py
+            │               │
+            ↓               ↓
+     llm_service.py    SQLite 数据库
+            │
+            ↓
+     OpenAI API（gpt-4o-mini）
+
+启动时：rag_service 读取 data/*.md → 切块 → 建 TF-IDF 索引
+评估时：evals/run_eval.py 直接调用 rag_service，不经过网关</pre>
+
+<p>注意两个关键点：</p>
+<ul>
+  <li><strong>只有 main.py 对外。</strong>三个 service 不直接接 HTTP 请求，全部由网关转发。这就是 MCP Hub 的思想：一个入口，多个工具。</li>
+  <li><strong>llm_service 是 rag_service 的下属。</strong>rag_service 先检索，拿到段落后才决定要不要调 llm_service 生成。没 Key 时 llm_service 返回 None，rag_service 自动退回抽取式回答。</li>
+</ul>
+
+<h3>3. 一次提问，代码里发生了什么？</h3>
+<p>用户在首页点 Ask，问 “What is the maximum RRSP contribution for 2026?”，代码依次走：</p>
+<ol>
+  <li><code>app/main.py</code> 的 <code>rag_answer()</code> 收到 POST 请求，取出 question。</li>
+  <li>调用 <code>rag.answer(question)</code>，进入 <code>rag_service.py</code>。</li>
+  <li><code>search()</code> 用 TF-IDF 从 12 个块里粗召回 Top-20（实际只有 12 块，就全捞）。</li>
+  <li><code>rerank()</code> 按关键词重叠再精排，留 Top-5。</li>
+  <li>调用 <code>llm_service.generate_answer()</code>，把 Top-5 段落 + 问题 + 护栏规则拼成提示词，调 OpenAI。</li>
+  <li>模型返回带 <code>[Source: ...]</code> 的英文答案。</li>
+  <li>回到 main.py，顺手把问题存进 <code>memory_service</code>，再把答案返回浏览器。</li>
+</ol>
+<p>整个过程英文问题走英文提示词、中文问题走中文提示词，所以英文答案里不会出现中文“来源”。</p>
+
+<h3>4. 逐个文件讲代码</h3>
+
+<h3>api/index.py — Vercel 的大门（4 行）</h3>
+<pre>import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app.main import app</pre>
+<p>Vercel 的 Python 运行时只认 <code>api/</code> 目录下的文件。这个文件就做一件事：把项目根目录加进 Python 路径，然后把 main.py 里的 FastAPI 应用 <code>app</code> 暴露出来。本地跑 uvicorn 时不用它，直接跑 <code>uvicorn app.main:app</code>。</p>
+
+<h3>app/main.py — 网关（121 行）</h3>
+<p>四件事：</p>
+<ul>
+  <li><strong>启动时组装三个服务：</strong><code>rag = RAGService(BASE / "data")</code> 读手册建索引；<code>memory = MemoryService(...)</code> 在 Vercel 上用 <code>/tmp/memory.db</code>（无服务器文件系统只有 /tmp 可写），本地用项目目录下的 memory.db；<code>decision = DecisionService()</code> 无状态，直接建。</li>
+  <li><strong>Demo 首页：</strong><code>DEMO_HTML</code> 是一整页 HTML 字符串，输入框 + Ask 按钮，按钮用 fetch 调 <code>/tools/rag_answer</code>。没有前端框架，一个文件搞定。</li>
+  <li><strong>请求模型：</strong><code>Question</code>、<code>MemorySave</code>、<code>DecisionReq</code> 三个 Pydantic 类，定义接口收什么字段，类型不对自动报错。</li>
+  <li><strong>接口清单：</strong></li>
+</ul>
+<table>
+<tr><th>接口</th><th>做什么</th><th>调哪个服务</th></tr>
+<tr><td><code>GET /</code></td><td>Demo 首页</td><td>—</td></tr>
+<tr><td><code>GET /health</code></td><td>健康检查，返回服务列表和块数</td><td>rag</td></tr>
+<tr><td><code>GET /tools/list</code></td><td>列出 6 个工具，模拟 MCP 工具清单</td><td>—</td></tr>
+<tr><td><code>POST /tools/rag_answer</code></td><td>问答，带引用</td><td>rag + memory</td></tr>
+<tr><td><code>POST /tools/rag_search</code></td><td>只检索不生成，看 Top-5 段落和分数</td><td>rag</td></tr>
+<tr><td><code>POST /tools/evaluate_option</code></td><td>评估一个决策选项的风险</td><td>decision</td></tr>
+<tr><td><code>POST /tools/memory_save</code></td><td>存一条用户事实</td><td>memory</td></tr>
+<tr><td><code>GET /tools/memory_recall</code></td><td>取回事实，不传 project_id 就是跨项目</td><td>memory</td></tr>
+<tr><td><code>GET /summary</code></td><td>本页</td><td>读 summary.html</td></tr>
+</table>
+
+<h3>app/services/rag_service.py — 核心（152 行）</h3>
+<p>四个函数加一个类，按数据流顺序：</p>
+<ul>
+  <li><code>tokenize()</code> 分词：英文按单词、中文按单字加双字组合（“供款”会被切成 供、款、供款），数字带逗号的再生成无逗号版（33,810 → 33810）。这是中英文混合检索能工作的关键。</li>
+  <li><code>chunk_text()</code> 切块：按段落切，每块约 500 字，每行前面加上所属标题，如 <code>[RRSP] 2026 年上限是 $33,810</code>。标题上下文让块离开原文也能看懂。</li>
+  <li><code>RAGService.__init__()</code> 启动时读 <code>data/</code> 下所有 .md，切块后建 TF-IDF 索引：统计每个词在多少块出现（IDF），词越稀有越重要。</li>
+  <li><code>search()</code> 粗召回：问题也变向量，和每块算余弦相似度，数字精确匹配再加分，取 Top-20。</li>
+  <li><code>rerank()</code> 精排：在 TF-IDF 分数上加关键词重叠分，留 Top-5。轻量版 reranker，升级可换 bge-reranker。</li>
+  <li><code>answer()</code> 总调度：search → rerank → 试 llm_service → 有结果就返回 generation=openai；没有就走抽取式兜底，按句子打分摘录，generation=extractive。</li>
+</ul>
+
+<h3>app/services/llm_service.py — 生成（68 行）</h3>
+<ul>
+  <li>只从环境变量读 <code>OPENAI_API_KEY</code>，代码里永远不写 Key。没 Key 直接返回 None，不报错。</li>
+  <li><code>_is_english()</code> 看问题里有没有汉字：没有就走全英文提示词和 <code>[Source: ...]</code>，有就走中文提示词和 <code>[来源：...]</code>。</li>
+  <li>提示词护栏：只根据文档答、数字不许改、必须带引用、找不到就说找不到、温度 0。</li>
+  <li>模型忘了带引用时，代码自动补上。英文答案里如果混进中文引用标签，也会被替换成英文。</li>
+</ul>
+
+<h3>app/services/memory_service.py — 记忆（33 行）</h3>
+<p>一张 SQLite 表三列：user_id、project_id、fact，三列联合主键，重复存自动忽略。存的时候带项目，取的时候不传 project_id 就跨项目全取——这就是“跨项目记忆”的最小实现：客服项目记下的偏好，销售项目也能读到。</p>
+
+<h3>app/services/decision_service.py — 决策护栏（25 行）</h3>
+<p>规则版基线：选项里出现 RRSP 取款就提示计入收入征税，TFSA 超额提示每月 1% 税；<code>check_guardrail()</code> 检查“保证收益”“稳赚”等禁用词。故意写得简单，位置留给 Phase 0 可信决策 Agent 的规划器和护栏。</p>
+
+<h3>data/northstar-rrsp-tfsa-guide.md — 知识库</h3>
+<p>虚构手册，rag_service 启动时读它。结构是标题分节：RRSP、TFSA、对比、常见问题、中英文对照表。对照表那一节是优化时加的，专门解决中英文关键词对不上的问题。换知识库只要往 data/ 里加 .md 文件，不用改代码。</p>
+
+<h3>evals/ — 考卷和阅卷</h3>
+<ul>
+  <li><code>rrsp_tfsa_30.jsonl</code>：30 道题，每行一题，含问题、标准答案、关键词、类别。关键词是中英文双语的，这是第一次评估翻车后改的。</li>
+  <li><code>run_eval.py</code>：不经过网关，直接调 rag_service 的 search 和 answer，分别算检索准确率和回答准确率，写 results.md。零 Key 能跑。</li>
+  <li><code>run_eval_openai.py</code>：同样的题，生成换 OpenAI，额外统计延迟和 token 用量，写 results_openai.md。</li>
+</ul>
+
+<h3>部署和配置类文件</h3>
+<table>
+<tr><th>文件</th><th>作用</th></tr>
+<tr><td><code>requirements.txt</code></td><td>依赖：fastapi、uvicorn、pydantic、openai</td></tr>
+<tr><td><code>vercel.json</code></td><td>告诉 Vercel 所有路径都转给 api/index.py</td></tr>
+<tr><td><code>Dockerfile / docker-compose.yml</code></td><td>打包成容器，本地或云服务器跑</td></tr>
+<tr><td><code>fly.toml / render.yaml</code></td><td>Fly.io / Render 的部署备选配置</td></tr>
+<tr><td><code>.env.example</code></td><td>环境变量模板，只有占位符，没有真 Key</td></tr>
+<tr><td><code>.gitignore</code></td><td>忽略 .env、memory.db、__pycache__，防 Key 和数据库进 GitHub</td></tr>
+<tr><td><code>README.md</code></td><td>架构、跑法、评估数字和口径说明</td></tr>
+</table>
+
+<h3>5. 想改东西，改哪个文件？</h3>
+<table>
+<tr><th>想改什么</th><th>改哪里</th></tr>
+<tr><td>换知识库内容</td><td>data/ 里加或改 .md，重启即可</td></tr>
+<tr><td>换生成模型</td><td>环境变量 OPENAI_MODEL，或 llm_service.py</td></tr>
+<tr><td>换 embedding 检索</td><td>rag_service.py 的 search()，接口不变</td></tr>
+<tr><td>加一个新工具</td><td>services/ 加新文件，main.py 加路由和 tools/list 条目</td></tr>
+<tr><td>改首页样子</td><td>main.py 里的 DEMO_HTML</td></tr>
+<tr><td>改本页</td><td>app/summary.html</td></tr>
+<tr><td>加评估题</td><td>evals/rrsp_tfsa_30.jsonl 加一行</td></tr>
+</table>
+
+<div class="card good">
+<strong>读代码的顺序建议：</strong>先 main.py 看接口，再 rag_service.py 的 answer() 跟一遍流程，最后 llm_service.py 看提示词。三个文件看完，这个项目就通了，其余都是配角。
 </div>
 
 <p><small>注：RRSP/TFSA 数字以 CRA 为准，本页是项目总结，不是税务建议。Demo 文档为虚构 NorthStar Wealth 手册。</small></p>
